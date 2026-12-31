@@ -39,6 +39,17 @@ function possiblyUnwrapPdfRef<T>(doc: PDFDocument, x?: PDFObject): T {
 	}
 }
 
+// PDF container objects (e.g. PDFArray) retain their PDFContext, which can
+// contain cycles. Log only a compact description, never the container itself.
+function pdfLogValue(value?: PDFObject): string | undefined {
+	if (value instanceof PDFName || value instanceof PDFRef) return value.toString()
+	if (value instanceof PDFArray) {
+		const first = value.get(0)
+		return first instanceof PDFName ? `[${first.toString()} …]` : "PDFArray"
+	}
+	return value?.constructor.name
+}
+
 async function processPDFImage(this: IExecuteFunctions, doc: PDFDocument, ref: PDFRef, obj: PDFRawStream): Promise<ImageWithName | undefined> {
 	const {dict} = obj;
 	const smaskRef = dict.get(PDFName.of("SMask")) as PDFRef | undefined;
@@ -59,7 +70,14 @@ async function processPDFImage(this: IExecuteFunctions, doc: PDFDocument, ref: P
 	//         indices into palette ix1 ix2 ix3 ..., palette is another stream (usually also with Filter=/FlateDecode) with 2^N-1 R+G+B values
 	const image: Partial<ImageWithName> = {name: name?.asString() ?? `Object${ref}`, ref: ref, maskRef: smaskRef}
 
-	this.logger.debug('reading image', {name: image.name, ref, filter, colorSpace, bitsPerComponent})
+	const imageLog = {
+		name: image.name,
+		ref: pdfLogValue(ref),
+		filter: pdfLogValue(filter),
+		colorSpace: pdfLogValue(colorSpace),
+		bitsPerComponent,
+	}
+	this.logger.debug('reading image', imageLog)
 
 	switch (filter) {
 		case PDFName.of("DCTDecode"): // JPEG
@@ -110,13 +128,7 @@ async function processPDFImage(this: IExecuteFunctions, doc: PDFDocument, ref: P
 							rgbaImage.set([rawPixels[i], rawPixels[i], rawPixels[i], 255], i * 4)
 						}
 					} else {
-						this.logger.warn('unhandled bits-per-pixel for grayscale image', {
-							ref,
-							name,
-							filter,
-							colorSpace,
-							bitsPerComponent
-						})
+						this.logger.warn('unhandled bits-per-pixel for grayscale image', imageLog)
 						return
 					}
 
@@ -143,11 +155,8 @@ async function processPDFImage(this: IExecuteFunctions, doc: PDFDocument, ref: P
 					const colorSpaceObject = doc.context.lookup(colorSpace) as PDFArray
 					if (colorSpaceObject.get(0) !== PDFName.of("Indexed") || colorSpaceObject.get(1) !== PDFName.of("DeviceRGB")) {
 						this.logger.warn('unhandled indexed/palette image data', {
-							ref,
-							name,
-							filter,
-							colorSpaceObject,
-							bitsPerComponent
+							...imageLog,
+							colorSpaceObject: pdfLogValue(colorSpaceObject),
 						})
 						return
 					}
@@ -195,13 +204,7 @@ async function processPDFImage(this: IExecuteFunctions, doc: PDFDocument, ref: P
 					})
 					break
 				default:
-					this.logger.warn('unhandled zlib-compressed image data', {
-						ref,
-						name,
-						filter,
-						colorSpace,
-						bitsPerComponent
-					})
+					this.logger.warn('unhandled zlib-compressed image data', imageLog)
 					return
 			}
 
@@ -214,7 +217,7 @@ async function processPDFImage(this: IExecuteFunctions, doc: PDFDocument, ref: P
 			image.data = await jimpImage.getBuffer("image/png")
 			return image as ImageWithName
 		default:
-			this.logger.warn('unhandled image config', {ref, name, filter, colorSpace, bitsPerComponent})
+			this.logger.warn('unhandled image config', imageLog)
 			return
 	}
 }
